@@ -38,6 +38,8 @@ class AuditEntry:
     policy_epoch: Optional[int] = None
     grant_id: Optional[str] = None
     decision: Optional[str] = None
+    workflow_run_id: Optional[str] = None
+    decision_id: Optional[str] = None
 
 
 class AuditChain:
@@ -67,6 +69,8 @@ class AuditChain:
         policy_epoch: Optional[int],
         grant_id: Optional[str],
         decision: Optional[str],
+        workflow_run_id: Optional[str] = None,
+        decision_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         return {
             "index": index,
@@ -80,6 +84,8 @@ class AuditChain:
             "policy_epoch": policy_epoch,
             "grant_id": grant_id,
             "decision": decision,
+            "workflow_run_id": workflow_run_id,
+            "decision_id": decision_id,
         }
 
     def append(
@@ -92,6 +98,8 @@ class AuditChain:
         policy_epoch: Optional[int] = None,
         grant_id: Optional[str] = None,
         decision: Optional[str] = None,
+        workflow_run_id: Optional[str] = None,
+        decision_id: Optional[str] = None,
     ) -> AuditEntry:
         """Append a new stage record chained to the previous entry hash."""
         prev_hash = self.entries[-1].record_hash if self.entries else self.GENESIS_HASH
@@ -110,6 +118,8 @@ class AuditChain:
             policy_epoch=policy_epoch,
             grant_id=grant_id,
             decision=decision,
+            workflow_run_id=workflow_run_id,
+            decision_id=decision_id,
         )
         record_hash = self._hash_data(body)
         entry = AuditEntry(**body, record_hash=record_hash)
@@ -139,6 +149,8 @@ class AuditChain:
                 policy_epoch=entry.policy_epoch,
                 grant_id=entry.grant_id,
                 decision=entry.decision,
+                workflow_run_id=entry.workflow_run_id,
+                decision_id=entry.decision_id,
             )
             if self._hash_data(body) != entry.record_hash:
                 return False
@@ -412,6 +424,7 @@ class WaqfPipelineOrchestrator:
                     policy_epoch=stage_decision.policy_epoch,
                     grant_id=active_grant.grant_id,
                     decision=stage_decision.decision,
+                    workflow_run_id=run_id,
                 )
                 blocked_stage = role
                 blocked_reason = stage_decision.reason
@@ -482,6 +495,8 @@ class WaqfPipelineOrchestrator:
                     policy_epoch=deny_decision.policy_epoch,
                     grant_id=active_grant.grant_id,
                     decision=deny_decision.decision,
+                    workflow_run_id=run_id,
+                    decision_id=stage_pep_correlations[0].get("decision_id") if stage_pep_correlations else None,
                 )
                 blocked_stage = role
                 blocked_reason = deny_decision.reason
@@ -504,6 +519,8 @@ class WaqfPipelineOrchestrator:
                 policy_epoch=stage_decision.policy_epoch,
                 grant_id=active_grant.grant_id,
                 decision=stage_decision.decision if result.status == "completed" else "deny",
+                workflow_run_id=run_id,
+                decision_id=stage_pep_correlations[0].get("decision_id") if stage_pep_correlations else None,
             )
 
             if result.status != "completed":
