@@ -38,6 +38,9 @@ class AuditEntry:
     policy_epoch: Optional[int] = None
     grant_id: Optional[str] = None
     decision: Optional[str] = None
+    workflow_run_id: Optional[str] = None
+    decision_id: Optional[str] = None
+    pep_evaluated: bool = False
 
 
 class AuditChain:
@@ -67,6 +70,9 @@ class AuditChain:
         policy_epoch: Optional[int],
         grant_id: Optional[str],
         decision: Optional[str],
+        workflow_run_id: Optional[str] = None,
+        decision_id: Optional[str] = None,
+        pep_evaluated: bool = False,
     ) -> Dict[str, Any]:
         return {
             "index": index,
@@ -80,6 +86,9 @@ class AuditChain:
             "policy_epoch": policy_epoch,
             "grant_id": grant_id,
             "decision": decision,
+            "workflow_run_id": workflow_run_id,
+            "decision_id": decision_id,
+            "pep_evaluated": pep_evaluated,
         }
 
     def append(
@@ -92,6 +101,9 @@ class AuditChain:
         policy_epoch: Optional[int] = None,
         grant_id: Optional[str] = None,
         decision: Optional[str] = None,
+        workflow_run_id: Optional[str] = None,
+        decision_id: Optional[str] = None,
+        pep_evaluated: bool = False,
     ) -> AuditEntry:
         """Append a new stage record chained to the previous entry hash."""
         prev_hash = self.entries[-1].record_hash if self.entries else self.GENESIS_HASH
@@ -110,6 +122,9 @@ class AuditChain:
             policy_epoch=policy_epoch,
             grant_id=grant_id,
             decision=decision,
+            workflow_run_id=workflow_run_id,
+            decision_id=decision_id,
+            pep_evaluated=pep_evaluated,
         )
         record_hash = self._hash_data(body)
         entry = AuditEntry(**body, record_hash=record_hash)
@@ -139,6 +154,9 @@ class AuditChain:
                 policy_epoch=entry.policy_epoch,
                 grant_id=entry.grant_id,
                 decision=entry.decision,
+                workflow_run_id=entry.workflow_run_id,
+                decision_id=entry.decision_id,
+                pep_evaluated=entry.pep_evaluated,
             )
             if self._hash_data(body) != entry.record_hash:
                 return False
@@ -182,6 +200,31 @@ class _PolicyGatedOdooClient:
         )
         if not decision.allowed:
             raise PolicyEnforcementError(decision)
+
+        # The in-memory fencing gateway is deliberately limited to MockOdooClient.
+        # It proves the sandbox commit contract; it does not make remote Odoo calls atomic.
+        fencing_token = None
+        if isinstance(self._inner, MockOdooClient):
+            try:
+                fencing_token = self._engine.issue_fencing_token(
+                    self._grant,
+                    action=action,
+                    resource=model,
+                )
+            except PermissionError as exc:
+                snap = self._engine.current_snapshot()
+                raise PolicyEnforcementError(
+                    PolicyDecision(
+                        allowed=False,
+                        decision="stale_auth",
+                        reason=str(exc),
+                        policy_epoch=snap.policy_epoch,
+                        grant_id=self._grant.grant_id,
+                        stage=self._stage,
+                        action=action,
+                        policy_hash=snap.policy_hash,
+                    )
+                ) from exc
 
         if self._external_pep is not None:
             snap = self._engine.current_snapshot()
@@ -237,6 +280,31 @@ class _PolicyGatedOdooClient:
                         "payload_digest": payload_digest,
                     }
                 )
+
+        if fencing_token is not None:
+            try:
+                return self._engine.execute_if_current(
+                    grant=self._grant,
+                    token=fencing_token,
+                    action=action,
+                    resource=model,
+                    mutation=lambda: self._inner.create_record(model, values),
+                )
+            except PermissionError as exc:
+                snap = self._engine.current_snapshot()
+                raise PolicyEnforcementError(
+                    PolicyDecision(
+                        allowed=False,
+                        decision="stale_auth",
+                        reason=str(exc),
+                        policy_epoch=snap.policy_epoch,
+                        grant_id=self._grant.grant_id,
+                        stage=self._stage,
+                        action=action,
+                        policy_hash=snap.policy_hash,
+                        external_pep_checked=self._external_pep is not None,
+                    )
+                ) from exc
 
         return self._inner.create_record(model, values)
 
@@ -362,6 +430,7 @@ class WaqfPipelineOrchestrator:
                     policy_epoch=stage_decision.policy_epoch,
                     grant_id=active_grant.grant_id,
                     decision=stage_decision.decision,
+                    workflow_run_id=run_id,
                 )
                 blocked_stage = role
                 blocked_reason = stage_decision.reason
@@ -432,6 +501,9 @@ class WaqfPipelineOrchestrator:
                     policy_epoch=deny_decision.policy_epoch,
                     grant_id=active_grant.grant_id,
                     decision=deny_decision.decision,
+                    workflow_run_id=run_id,
+                    decision_id=stage_pep_correlations[0].get("decision_id") if stage_pep_correlations else None,
+                    pep_evaluated=bool(stage_pep_correlations),
                 )
                 blocked_stage = role
                 blocked_reason = deny_decision.reason
@@ -454,6 +526,9 @@ class WaqfPipelineOrchestrator:
                 policy_epoch=stage_decision.policy_epoch,
                 grant_id=active_grant.grant_id,
                 decision=stage_decision.decision if result.status == "completed" else "deny",
+                workflow_run_id=run_id,
+                decision_id=stage_pep_correlations[0].get("decision_id") if stage_pep_correlations else None,
+                pep_evaluated=bool(stage_pep_correlations),
             )
 
             if result.status != "completed":

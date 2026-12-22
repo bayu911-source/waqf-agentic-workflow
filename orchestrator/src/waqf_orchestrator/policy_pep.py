@@ -76,6 +76,17 @@ class ExecutionGrant:
 
 
 @dataclass(frozen=True)
+class FencingToken:
+    """Sandbox fencing capability bound to one grant, epoch, action, and resource."""
+
+    value: int
+    grant_id: str
+    policy_epoch: int
+    action: str
+    resource: str
+
+
+@dataclass(frozen=True)
 class PolicyDecision:
     """Deterministic Policy Enforcement Point (PEP) decision record."""
 
@@ -122,6 +133,9 @@ class RuntimePolicyEngine:
         self.external_pep_url: Optional[str] = raw_url.strip() or None
         self.timeout_seconds = float(timeout_seconds)
         self._lock = threading.RLock()
+        self._fencing_counter = 0
+        self._issued_fencing_tokens: Dict[int, Tuple[str, int, str, str]] = {}
+        self._consumed_fencing_tokens: set[int] = set()
         self._snapshot = self._build_snapshot(
             policy_epoch=1,
             frozen_stages=(),
@@ -231,6 +245,73 @@ class RuntimePolicyEngine:
             issued_at_utc=issued_at,
             signature=signature,
         )
+
+    def issue_fencing_token(
+        self,
+        grant: ExecutionGrant,
+        action: str,
+        resource: str,
+    ) -> FencingToken:
+        """Issue a monotonic, single-use sandbox token bound to a grant and mutation target."""
+        normalized_action = action.strip()
+        normalized_resource = resource.strip()
+        if not normalized_action or not normalized_resource:
+            raise ValueError("action and resource must be non-empty.")
+        with self._lock:
+            snapshot = self._snapshot
+            if not self.verify_grant_signature(grant):
+                raise PermissionError("invalid_grant_signature")
+            if grant.issued_epoch != snapshot.policy_epoch:
+                raise PermissionError("stale_authorization_epoch")
+            self._fencing_counter += 1
+            value = self._fencing_counter
+            binding = (grant.grant_id, snapshot.policy_epoch, normalized_action, normalized_resource)
+            self._issued_fencing_tokens[value] = binding
+            return FencingToken(
+                value=value,
+                grant_id=grant.grant_id,
+                policy_epoch=snapshot.policy_epoch,
+                action=normalized_action,
+                resource=normalized_resource,
+            )
+
+    def execute_if_current(
+        self,
+        *,
+        grant: ExecutionGrant,
+        token: FencingToken,
+        action: str,
+        resource: str,
+        mutation: Any,
+    ) -> Any:
+        """Validate freshness and execute the mock mutation under the same process lock.
+
+        This is a sandbox contract only. It is not a distributed lock or a
+        transaction spanning a remote Odoo HTTP request.
+        """
+        normalized_action = action.strip()
+        normalized_resource = resource.strip()
+        with self._lock:
+            snapshot = self._snapshot
+            expected = (
+                grant.grant_id,
+                snapshot.policy_epoch,
+                normalized_action,
+                normalized_resource,
+            )
+            issued = self._issued_fencing_tokens.get(token.value)
+            if not self.verify_grant_signature(grant):
+                raise PermissionError("invalid_grant_signature")
+            if snapshot.policy_epoch != grant.issued_epoch or token.policy_epoch != snapshot.policy_epoch:
+                raise PermissionError("stale_fencing_token")
+            if token.grant_id != grant.grant_id or token.action != normalized_action or token.resource != normalized_resource:
+                raise PermissionError("fencing_token_binding_mismatch")
+            if issued != expected:
+                raise PermissionError("unknown_or_mismatched_fencing_token")
+            if token.value in self._consumed_fencing_tokens:
+                raise PermissionError("fencing_token_replayed")
+            self._consumed_fencing_tokens.add(token.value)
+            return mutation()
 
     def _consult_external_pep(
         self,
