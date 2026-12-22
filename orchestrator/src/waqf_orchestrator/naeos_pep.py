@@ -464,65 +464,85 @@ def reconcile_pep_with_audit_chain(
     decisions: Sequence[Any],
     audit_entries: Any,
 ) -> Dict[str, Any]:
-    """Reconcile NAEOS PEP decisions against AuditChain entries across run/decision/grant/stage IDs."""
+    """Reconcile PEP decisions using exact (run, decision, stage, grant) identity."""
     raw_audit = audit_entries.to_list() if hasattr(audit_entries, "to_list") else list(audit_entries)
     norm_decisions = [_normalize_decision_item(d) for d in decisions]
     norm_audit = [_normalize_audit_item(a) for a in raw_audit]
+    identity_fields = ("workflow_run_id", "decision_id", "stage", "grant_id")
 
+    def identity(item: Dict[str, Any]) -> Optional[Tuple[str, str, str, str]]:
+        values = tuple(str(item.get(field) or "").strip() for field in identity_fields)
+        if any(not value for value in values):
+            return None
+        return values  # type: ignore[return-value]
+
+    decision_keys = [identity(item) for item in norm_decisions]
+    audit_keys = [identity(item) for item in norm_audit]
+    invalid_decisions = [item for item, key in zip(norm_decisions, decision_keys) if key is None]
+    invalid_audit = [item for item, key in zip(norm_audit, audit_keys) if key is None]
+
+    def duplicates(keys: Sequence[Optional[Tuple[str, str, str, str]]]) -> List[Tuple[str, str, str, str]]:
+        seen: set[Tuple[str, str, str, str]] = set()
+        dupes: set[Tuple[str, str, str, str]] = set()
+        for key in keys:
+            if key is not None:
+                if key in seen:
+                    dupes.add(key)
+                seen.add(key)
+        return sorted(dupes)
+
+    duplicate_decisions = duplicates(decision_keys)
+    duplicate_audit = duplicates(audit_keys)
+    audit_by_key = {key: idx for idx, key in enumerate(audit_keys) if key is not None}
     matched_records: List[Dict[str, Any]] = []
     unmatched_decisions: List[Dict[str, Any]] = []
     used_audit_indices: set[int] = set()
 
-    for dec in norm_decisions:
-        dec_grant = dec.get("grant_id")
-        dec_stage = dec.get("stage")
-        dec_outcome = dec.get("decision")
-        dec_id = dec.get("decision_id")
-        dec_run_id = dec.get("workflow_run_id")
-
-        matched_idx: Optional[int] = None
-        for idx, aud in enumerate(norm_audit):
-            if idx in used_audit_indices:
-                continue
-            same_stage = aud.get("stage") == dec_stage
-            same_grant = (dec_grant is None) or (aud.get("grant_id") == dec_grant)
-            if same_stage and same_grant:
-                matched_idx = idx
-                break
-
-        if matched_idx is None:
+    for dec, key in zip(norm_decisions, decision_keys):
+        if key is None or key in duplicate_decisions or key not in audit_by_key or key in duplicate_audit:
             unmatched_decisions.append(dec)
             continue
-
-        used_audit_indices.add(matched_idx)
-        aud_entry = norm_audit[matched_idx]
-        aud_status = str(aud_entry.get("status") or "").lower()
-        aud_decision = str(aud_entry.get("decision") or "").lower()
-
+        idx = audit_by_key[key]
+        used_audit_indices.add(idx)
+        aud = norm_audit[idx]
+        aud_status = str(aud.get("status") or "").lower()
+        aud_decision = str(aud.get("decision") or "").lower()
+        dec_outcome = str(dec.get("decision") or "").lower()
         consistent = (
             (dec_outcome == "allow" and aud_status == "completed")
+            or (dec_outcome == "allow" and aud_status == "blocked" and aud_decision == "stale_auth")
             or (dec_outcome == "deny" and aud_status == "blocked" and aud_decision in {"deny", "stale_auth"})
         )
         matched_records.append(
             {
-                "workflow_run_id": dec_run_id,
-                "decision_id": dec_id,
-                "grant_id": dec_grant,
-                "stage": dec_stage,
+                "workflow_run_id": key[0],
+                "decision_id": key[1],
+                "stage": key[2],
+                "grant_id": key[3],
                 "pep_decision": dec_outcome,
                 "pep_reason_code": dec.get("reason_code"),
-                "audit_index": aud_entry.get("index"),
-                "audit_status": aud_entry.get("status"),
-                "audit_decision": aud_entry.get("decision"),
-                "audit_record_hash": aud_entry.get("record_hash"),
+                "audit_index": aud.get("index"),
+                "audit_status": aud.get("status"),
+                "audit_decision": aud.get("decision"),
+                "audit_record_hash": aud.get("record_hash"),
                 "consistent": consistent,
             }
         )
 
-    unmatched_audit = [aud for idx, aud in enumerate(norm_audit) if idx not in used_audit_indices]
-    all_consistent = all(rec["consistent"] for rec in matched_records)
-    reconciled = bool(norm_decisions) and len(unmatched_decisions) == 0 and all_consistent
-
+    unmatched_audit = [
+        item for idx, item in enumerate(norm_audit)
+        if idx not in used_audit_indices
+    ]
+    all_consistent = all(record["consistent"] for record in matched_records)
+    has_identity_errors = bool(invalid_decisions or invalid_audit or duplicate_decisions or duplicate_audit)
+    reconciled = (
+        bool(norm_decisions)
+        and not has_identity_errors
+        and len(unmatched_decisions) == 0
+        and len(unmatched_audit) == 0
+        and len(matched_records) == len(norm_decisions) == len(norm_audit)
+        and all_consistent
+    )
     return {
         "reconciled": reconciled,
         "total_decisions": len(norm_decisions),
@@ -530,11 +550,17 @@ def reconcile_pep_with_audit_chain(
         "matched_count": len(matched_records),
         "unmatched_decision_count": len(unmatched_decisions),
         "unmatched_audit_count": len(unmatched_audit),
-        "workflow_run_ids": sorted({str(d.get("workflow_run_id")) for d in norm_decisions if d.get("workflow_run_id")}),
-        "decision_ids": [d.get("decision_id") for d in norm_decisions],
-        "grant_ids": sorted({str(d.get("grant_id")) for d in norm_decisions if d.get("grant_id")}),
-        "stages": [d.get("stage") for d in norm_decisions],
+        "invalid_decision_identity_count": len(invalid_decisions),
+        "invalid_audit_identity_count": len(invalid_audit),
+        "duplicate_decision_identities": [list(key) for key in duplicate_decisions],
+        "duplicate_audit_identities": [list(key) for key in duplicate_audit],
+        "workflow_run_ids": sorted({key[0] for key in decision_keys if key is not None}),
+        "decision_ids": [item.get("decision_id") for item in norm_decisions],
+        "grant_ids": sorted({key[3] for key in decision_keys if key is not None}),
+        "stages": [item.get("stage") for item in norm_decisions],
         "matched_records": matched_records,
         "unmatched_decisions": unmatched_decisions,
         "unmatched_audit_entries": unmatched_audit,
+        "invalid_decision_identities": invalid_decisions,
+        "invalid_audit_identities": invalid_audit,
     }
