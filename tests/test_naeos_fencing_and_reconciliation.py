@@ -157,6 +157,7 @@ def test_reconciliation_rejects_missing_and_duplicate_identities() -> None:
     }
     missing = dict(audit)
     missing["decision_id"] = None
+    missing["pep_evaluated"] = True
     missing_result = reconcile_pep_with_audit_chain([decision], [missing])
     assert missing_result["reconciled"] is False
     assert missing_result["invalid_audit_identity_count"] == 1
