@@ -19,6 +19,7 @@ from .sharia_guard import ComplianceResult, ShariaGuard
 from .agents import AgentResult, create_agent
 from .policy_pep import (
     ExecutionGrant,
+    FencingToken,
     PolicyDecision,
     PolicyEnforcementError,
     PolicySnapshot,
@@ -55,6 +56,7 @@ __all__ = [
     "ComplianceResult",
     "ShariaGuard",
     "ExecutionGrant",
+    "FencingToken",
     "PolicyDecision",
     "PolicyEnforcementError",
     "PolicySnapshot",
