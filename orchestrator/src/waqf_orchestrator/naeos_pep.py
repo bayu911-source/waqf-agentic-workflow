@@ -467,7 +467,12 @@ def reconcile_pep_with_audit_chain(
     """Reconcile PEP decisions using exact (run, decision, stage, grant) identity."""
     raw_audit = audit_entries.to_list() if hasattr(audit_entries, "to_list") else list(audit_entries)
     norm_decisions = [_normalize_decision_item(d) for d in decisions]
-    norm_audit = [_normalize_audit_item(a) for a in raw_audit]
+    all_audit = [_normalize_audit_item(a) for a in raw_audit]
+    # Stage-only audit events are outside the PEP decision reconciliation domain.
+    norm_audit = [
+        item for item in all_audit
+        if item.get("pep_evaluated", bool(item.get("decision_id")))
+    ]
     identity_fields = ("workflow_run_id", "decision_id", "stage", "grant_id")
 
     def identity(item: Dict[str, Any]) -> Optional[Tuple[str, str, str, str]]:
