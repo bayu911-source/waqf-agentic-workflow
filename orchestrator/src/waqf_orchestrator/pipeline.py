@@ -40,6 +40,7 @@ class AuditEntry:
     decision: Optional[str] = None
     workflow_run_id: Optional[str] = None
     decision_id: Optional[str] = None
+    pep_evaluated: bool = False
 
 
 class AuditChain:
@@ -71,6 +72,7 @@ class AuditChain:
         decision: Optional[str],
         workflow_run_id: Optional[str] = None,
         decision_id: Optional[str] = None,
+        pep_evaluated: bool = False,
     ) -> Dict[str, Any]:
         return {
             "index": index,
@@ -86,6 +88,7 @@ class AuditChain:
             "decision": decision,
             "workflow_run_id": workflow_run_id,
             "decision_id": decision_id,
+            "pep_evaluated": pep_evaluated,
         }
 
     def append(
@@ -100,6 +103,7 @@ class AuditChain:
         decision: Optional[str] = None,
         workflow_run_id: Optional[str] = None,
         decision_id: Optional[str] = None,
+        pep_evaluated: bool = False,
     ) -> AuditEntry:
         """Append a new stage record chained to the previous entry hash."""
         prev_hash = self.entries[-1].record_hash if self.entries else self.GENESIS_HASH
@@ -120,6 +124,7 @@ class AuditChain:
             decision=decision,
             workflow_run_id=workflow_run_id,
             decision_id=decision_id,
+            pep_evaluated=pep_evaluated,
         )
         record_hash = self._hash_data(body)
         entry = AuditEntry(**body, record_hash=record_hash)
@@ -151,6 +156,7 @@ class AuditChain:
                 decision=entry.decision,
                 workflow_run_id=entry.workflow_run_id,
                 decision_id=entry.decision_id,
+                pep_evaluated=entry.pep_evaluated,
             )
             if self._hash_data(body) != entry.record_hash:
                 return False
@@ -497,6 +503,7 @@ class WaqfPipelineOrchestrator:
                     decision=deny_decision.decision,
                     workflow_run_id=run_id,
                     decision_id=stage_pep_correlations[0].get("decision_id") if stage_pep_correlations else None,
+                    pep_evaluated=bool(stage_pep_correlations),
                 )
                 blocked_stage = role
                 blocked_reason = deny_decision.reason
@@ -521,6 +528,7 @@ class WaqfPipelineOrchestrator:
                 decision=stage_decision.decision if result.status == "completed" else "deny",
                 workflow_run_id=run_id,
                 decision_id=stage_pep_correlations[0].get("decision_id") if stage_pep_correlations else None,
+                pep_evaluated=bool(stage_pep_correlations),
             )
 
             if result.status != "completed":
