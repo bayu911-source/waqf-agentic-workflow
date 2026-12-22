@@ -183,6 +183,31 @@ class _PolicyGatedOdooClient:
         if not decision.allowed:
             raise PolicyEnforcementError(decision)
 
+        # The in-memory fencing gateway is deliberately limited to MockOdooClient.
+        # It proves the sandbox commit contract; it does not make remote Odoo calls atomic.
+        fencing_token = None
+        if isinstance(self._inner, MockOdooClient):
+            try:
+                fencing_token = self._engine.issue_fencing_token(
+                    self._grant,
+                    action=action,
+                    resource=model,
+                )
+            except PermissionError as exc:
+                snap = self._engine.current_snapshot()
+                raise PolicyEnforcementError(
+                    PolicyDecision(
+                        allowed=False,
+                        decision="stale_auth",
+                        reason=str(exc),
+                        policy_epoch=snap.policy_epoch,
+                        grant_id=self._grant.grant_id,
+                        stage=self._stage,
+                        action=action,
+                        policy_hash=snap.policy_hash,
+                    )
+                ) from exc
+
         if self._external_pep is not None:
             snap = self._engine.current_snapshot()
             payload_digest = compute_payload_digest(values)
@@ -237,6 +262,31 @@ class _PolicyGatedOdooClient:
                         "payload_digest": payload_digest,
                     }
                 )
+
+        if fencing_token is not None:
+            try:
+                return self._engine.execute_if_current(
+                    grant=self._grant,
+                    token=fencing_token,
+                    action=action,
+                    resource=model,
+                    mutation=lambda: self._inner.create_record(model, values),
+                )
+            except PermissionError as exc:
+                snap = self._engine.current_snapshot()
+                raise PolicyEnforcementError(
+                    PolicyDecision(
+                        allowed=False,
+                        decision="stale_auth",
+                        reason=str(exc),
+                        policy_epoch=snap.policy_epoch,
+                        grant_id=self._grant.grant_id,
+                        stage=self._stage,
+                        action=action,
+                        policy_hash=snap.policy_hash,
+                        external_pep_checked=self._external_pep is not None,
+                    )
+                ) from exc
 
         return self._inner.create_record(model, values)
 
